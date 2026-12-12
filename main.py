@@ -18,6 +18,7 @@ Design notes (why this line, in a field of hundreds):
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -29,7 +30,12 @@ REVIEW = (
     "I was dessert, guest list, and evidence."
 )
 
+MIN_CHARS = 1
 MAX_CHARS = 199  # hard gate from the competition rules
+# A Yelp rating is exactly five star glyphs (filled or empty), then a space.
+RATING_RE = re.compile(r"^[★☆]{5} ")
+# Any run of two or more whitespace characters would look like padding.
+EXCESS_WHITESPACE_RE = re.compile(r"\s{2,}")
 
 
 def validate(line: str) -> str:
@@ -43,23 +49,34 @@ def validate(line: str) -> str:
     """
     if not isinstance(line, str):
         raise TypeError("review must be text")
-    cleaned = line.strip()
+    # Reject padding instead of silently stripping it: the entry that
+    # ships must be byte-identical to the reviewed constant above.
+    if line != line.strip():
+        raise ValueError("review must not have leading/trailing whitespace")
+    cleaned = line
     if not cleaned:
         raise ValueError("review must not be empty or only whitespace")
-    if "\n" in cleaned or "\r" in cleaned:
-        raise ValueError("review must be exactly one line")
-    if len(cleaned) > MAX_CHARS:
+    if "\n" in cleaned or "\r" in cleaned or "\t" in cleaned:
+        raise ValueError("review must be exactly one line, no tabs")
+    if EXCESS_WHITESPACE_RE.search(cleaned):
+        raise ValueError("review must not contain excess whitespace")
+    if not MIN_CHARS <= len(cleaned) <= MAX_CHARS:
         raise ValueError(
-            f"review is {len(cleaned)} characters; limit is {MAX_CHARS}"
+            f"review is {len(cleaned)} characters; "
+            f"allowed range is {MIN_CHARS}-{MAX_CHARS}"
         )
     # The line must encode cleanly as UTF-8 (stars and dash included).
     cleaned.encode("utf-8")
-    if "★" not in cleaned:
-        raise ValueError("review must fold in a star rating")
+    if not RATING_RE.match(cleaned):
+        raise ValueError("review must open with a five-glyph star rating")
+    if cleaned.count("★") + cleaned.count("☆") != 5:
+        raise ValueError("rating must contain exactly five star glyphs")
     if "2am" not in cleaned:
         raise ValueError("review must keep the 2am setting")
     if " I was " not in cleaned:
         raise ValueError("the noodle pack must speak for itself")
+    if not cleaned.endswith("."):
+        raise ValueError("review must end with a full stop")
     return cleaned
 
 
@@ -76,12 +93,22 @@ def output_path() -> Path:
 
 
 def main() -> int:
-    line = validate(REVIEW)
+    try:
+        line = validate(REVIEW)
+    except (TypeError, ValueError) as exc:
+        print(f"validation failed: {exc}", file=sys.stderr)
+        return 1
     path = output_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     # Write the single line with no trailing newline games: the gate
     # counts characters, and one clean line is the whole entry.
     path.write_text(line, encoding="utf-8")
+    # Round-trip check: what landed on disk must be exactly the
+    # validated line, byte for byte, or we fail loudly.
+    written = path.read_bytes()
+    if written != line.encode("utf-8"):
+        print("output verification failed: bytes differ", file=sys.stderr)
+        return 1
     print(line)
     return 0
 
